@@ -2,6 +2,8 @@
 // black readability wash, regardless of the app theme. The themed wrapper
 // around it (data-theme="dark" in page.tsx) keeps the copy tokens dark too.
 
+import Link from "next/link";
+
 import MicroSlats from "@/components/MicroSlats";
 import { SignInTrigger } from "@/components/SignInModal";
 
@@ -44,9 +46,17 @@ export default function Hero() {
           Autonomous engagements that run isolated, then leave no trace.
         </p>
 
-        <SignInTrigger className="mt-10 flex h-11 items-center rounded-md bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-bright active:scale-[0.98]">
-          Connect GitHub
-        </SignInTrigger>
+        <div className="mt-10 flex items-center gap-3">
+          <SignInTrigger className="flex h-11 items-center rounded-md bg-accent px-6 text-sm font-semibold text-white transition-colors hover:bg-accent-bright active:scale-[0.98]">
+            Connect GitHub
+          </SignInTrigger>
+          <Link
+            href="/demo"
+            className="flex h-11 items-center rounded-md border border-white/15 px-6 text-sm font-medium text-muted transition-colors hover:border-white/30 hover:text-text active:scale-[0.98]"
+          >
+            Watch a demo
+          </Link>
+        </div>
       </div>
     </section>
   );

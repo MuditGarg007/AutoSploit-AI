@@ -100,12 +100,17 @@ export default function LiveEngagement({
   id,
   repo,
   mock,
+  demo,
 }: {
   id: string;
   repo: string;
   mock?: boolean;
+  // Public landing demo: force the scripted mock source and point the cockpit's
+  // navigation back out to the marketing site instead of into the auth-gated
+  // app (the visitor has no session).
+  demo?: boolean;
 }) {
-  const { view, status } = useEngagementStream(id, { mock });
+  const { view, status } = useEngagementStream(id, { mock: mock || demo });
 
   // The server shell could not authenticate, so `repo` arrives as the raw id.
   // Re-resolve the real "owner/name" label client-side (the access token lives
@@ -162,8 +167,8 @@ export default function LiveEngagement({
   const bar = (
     <div className="flex h-14 items-center gap-3 px-4 sm:px-6">
       <Link
-        href="/dashboard"
-        aria-label="Back to engagements"
+        href={demo ? "/" : "/dashboard"}
+        aria-label={demo ? "Back to site" : "Back to engagements"}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-white/5 hover:text-text"
       >
         <ArrowLeftIcon size={17} />
@@ -186,14 +191,24 @@ export default function LiveEngagement({
           {elapsed}
         </span>
         <ConnectionStatus status={status} />
-        {done && (
-          <Link
-            href={`/dashboard/${id}/report`}
-            className="flex h-9 items-center rounded-md bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-bright active:scale-[0.99]"
-          >
-            View report
-          </Link>
-        )}
+        {done &&
+          (demo ? (
+            // No real report behind a demo run, and the report route is
+            // auth-gated. Turn the terminal action into the sign-up path.
+            <Link
+              href="/login"
+              className="flex h-9 items-center rounded-md bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-bright active:scale-[0.99]"
+            >
+              Run your own
+            </Link>
+          ) : (
+            <Link
+              href={`/dashboard/${id}/report`}
+              className="flex h-9 items-center rounded-md bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-bright active:scale-[0.99]"
+            >
+              View report
+            </Link>
+          ))}
         <span className="hidden h-5 w-px bg-white/10 sm:block" />
         <ThemeToggle />
         <UserMenu />
