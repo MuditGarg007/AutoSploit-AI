@@ -53,7 +53,7 @@ export class IdentityController {
     );
   }
 
-  // 2. Exchange code → user + token, upsert user, vault-encrypt token, issue
+  // 2. Exchange code → user + token, upsert user, encrypt token, issue
   //    session (JWT + refresh cookie), redirect to the dashboard.
   @Get('auth/callback')
   async callback(

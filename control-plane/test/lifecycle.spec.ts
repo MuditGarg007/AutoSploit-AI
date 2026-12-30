@@ -10,7 +10,7 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pkg from 'pg';
-import NodeVault from 'node-vault';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppModule } from '../src/app.module.js';
@@ -48,11 +48,10 @@ async function waitFor(fn: () => Promise<boolean>, timeoutMs = 15_000): Promise<
 // Component C gate: POST /engagements on a deployable repo runs the conductor
 // (fake, hermetic) end-to-end and lands the row in a TERMINAL state derived from
 // the conductor exit code + conductor.json record — never guessed from events
-// (docs/control-plane.md §12 gate C). Real Postgres + Vault + Redis via
+// (docs/control-plane.md §12 gate C). Real Postgres + Redis via
 // Testcontainers; GitHub is mocked; the conductor is a fixture script.
 describe('Lifecycle (C) — engagement system-of-record', () => {
   let pg: PostgreSqlContainer;
-  let vault: StartedTestContainer;
   let redis: StartedTestContainer;
   let app: NestFastifyApplication;
   let lifecycle: LifecycleService;
@@ -69,7 +68,7 @@ describe('Lifecycle (C) — engagement system-of-record', () => {
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
     process.env.CONDUCTOR_CMD = `node "${fakeConductor}"`;
     process.env.CONDUCTOR_OUT_DIR = path.resolve(
@@ -89,18 +88,6 @@ describe('Lifecycle (C) — engagement system-of-record', () => {
       ),
     });
     await pool.end();
-
-    // --- real Vault Transit ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     // --- real Redis (BullMQ) ---
     redis = await new GenericContainer('redis:7-alpine')
@@ -144,7 +131,6 @@ describe('Lifecycle (C) — engagement system-of-record', () => {
   afterAll(async () => {
     await app?.close();
     await pg?.stop();
-    await vault?.stop();
     await redis?.stop();
     vi.unstubAllGlobals();
   });
@@ -216,6 +202,12 @@ describe('Lifecycle (C) — engagement system-of-record', () => {
     await pool.end();
     expect(rows[0].state).toBe('completed');
     expect(rows[0].repo_full_name).toBe('alice/app-docker');
+
+    // The conductor gets this engagement's token, never the key to all of them.
+    const seen = (file: string) =>
+      readFile(path.join(process.env.CONDUCTOR_OUT_DIR!, engagementId!, file), 'utf8');
+    expect(await seen('token-seen')).toBe('present');
+    expect(await seen('token-key-seen')).toBe('absent');
   });
 
   it('lands halted[budget] on a partial record', async () => {

@@ -12,7 +12,6 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
-import NodeVault from 'node-vault';
 import pkg from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,7 +158,6 @@ describe('QuotaService.check / assertUnderCap truth table', () => {
 describe('Quota (Q) — per-user caps enforced at POST /engagements before enqueue', () => {
   let pg: PostgreSqlContainer;
   let redis: StartedTestContainer;
-  let vault: StartedTestContainer;
   let redpanda: Awaited<ReturnType<RedpandaContainer['start']>>;
   let redisClient: Redis;
   let app: NestFastifyApplication | null = null;
@@ -204,7 +202,7 @@ describe('Quota (Q) — per-user caps enforced at POST /engagements before enque
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
     // CONDUCTOR_CMD left at its default ('conductor'): the rare successful
     // dispatch enqueues a job whose spawn fails with ENOENT → the worker lands
@@ -229,18 +227,6 @@ describe('Quota (Q) — per-user caps enforced at POST /engagements before enque
       .start();
     process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
     redisClient = new Redis(process.env.REDIS_URL);
-
-    // --- real Vault Transit (login encrypts the GitHub token) ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     // --- real Redpanda (topic the quota aggregator consumes) ---
     redpanda = await new RedpandaContainer('redpandadata/redpanda:latest').start();
@@ -277,7 +263,6 @@ describe('Quota (Q) — per-user caps enforced at POST /engagements before enque
     await redisClient?.quit();
     await pg?.stop();
     await redis?.stop();
-    await vault?.stop();
     await redpanda?.stop();
     vi.unstubAllGlobals();
   }, 60_000);

@@ -30,6 +30,12 @@ export const objectStoreProvider: Provider = {
       useSSL,
       accessKey: env.s3AccessKey,
       secretKey: env.s3SecretKey,
+      // R2 is virtual-host AND path-style capable; force path-style so the endpoint
+      // is <account>.r2.cloudflarestorage.com/<bucket> (no per-bucket DNS). This is
+      // also minio-js's default and MinIO's native layout, so it is a no-op there.
+      pathStyle: true,
+      // Explicit SigV4 region (R2 requires 'auto'; MinIO ignores it).
+      region: env.s3Region,
     });
   },
 };

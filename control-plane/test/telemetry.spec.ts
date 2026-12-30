@@ -11,7 +11,6 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Redis } from 'ioredis';
-import NodeVault from 'node-vault';
 import pkg from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +30,6 @@ const { Pool } = pkg;
 describe('Telemetry (D-a) — live path: ingest → Redpanda → SSE bridge → Redis → SSE', () => {
   let pg: PostgreSqlContainer;
   let redis: StartedTestContainer;
-  let vault: StartedTestContainer;
   let redisClient: Redis;
   let redpanda: Awaited<ReturnType<RedpandaContainer['start']>>;
   let app: NestFastifyApplication;
@@ -72,7 +70,7 @@ describe('Telemetry (D-a) — live path: ingest → Redpanda → SSE bridge → 
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
 
     // --- real Postgres ---
@@ -93,18 +91,6 @@ describe('Telemetry (D-a) — live path: ingest → Redpanda → SSE bridge → 
       .start();
     process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
     redisClient = new Redis(process.env.REDIS_URL);
-
-    // --- real Vault Transit (login encrypts the GitHub token) ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     // --- real Redpanda (broker + schema registry) ---
     redpanda = await new RedpandaContainer('redpandadata/redpanda:latest').start();
@@ -147,7 +133,6 @@ describe('Telemetry (D-a) — live path: ingest → Redpanda → SSE bridge → 
     await redisClient?.quit();
     await pg?.stop();
     await redis?.stop();
-    await vault?.stop();
     await redpanda?.stop();
     vi.unstubAllGlobals();
   }, 60_000);

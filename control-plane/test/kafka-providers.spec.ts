@@ -16,7 +16,7 @@ describe('buildKafkaConfig (Kafka SASL/TLS wiring)', () => {
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/cb';
     process.env.JWT_ACCESS_SECRET = 'x';
     process.env.JWT_REFRESH_SECRET = 'x';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     delete process.env.KAFKA_BROKERS;
     delete process.env.KAFKA_SASL_MECHANISM;
     delete process.env.KAFKA_USERNAME;

@@ -46,6 +46,14 @@ spec:
           ports:
             - containerPort: 3000
               name: http
+          # Boot joins every Kafka consumer group before listening, which can outlast
+          # the liveness budget (~40s). Hold liveness off until the first success.
+          startupProbe:
+            httpGet:
+              path: {{ .Values.probes.livenessPath }}
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
           livenessProbe:
             httpGet:
               path: {{ .Values.probes.livenessPath }}
@@ -84,12 +92,12 @@ spec:
               value: {{ .Values.external.kafkaBrokers | quote }}
             - name: SCHEMA_REGISTRY_URL
               value: {{ .Values.external.schemaRegistryUrl | quote }}
-            - name: VAULT_ADDR
-              value: {{ .Values.external.vaultAddr | quote }}
             - name: S3_ENDPOINT
               value: {{ .Values.external.s3Endpoint | quote }}
             - name: S3_BUCKET
               value: {{ .Values.external.s3Bucket | quote }}
+            - name: S3_REGION
+              value: {{ .Values.external.s3Region | default "auto" | quote }}
             # Conductor execution (engagement-pipeline handoff #2, architecture A).
             # The worker shells `conductor run [--k8s --target-port]`; the fat image
             # bundles the conductor + python + git + crane + helm + engagement chart.
@@ -149,21 +157,13 @@ spec:
                 secretKeyRef:
                   name: {{ .name }}
                   key: GITHUB_CALLBACK_URL
-            - name: VAULT_TRANSIT_KEY
+            # Encrypts the stored GitHub tokens (§9.1). Required: the pod does not
+            # start without it. Format and rotation: values.yaml secretRef.
+            - name: TOKEN_ENCRYPTION_KEYS
               valueFrom:
                 secretKeyRef:
                   name: {{ .name }}
-                  key: VAULT_TRANSIT_KEY
-            # Static Vault token for the dev/no-k8s-auth path. Optional: absent in
-            # prod, where VaultService authenticates with the pod ServiceAccount
-            # (§9.1). When present (dev Vault, docs/vps-vault-oauth-handoff.md
-            # Path A), VaultService uses it as the client token.
-            - name: VAULT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .name }}
-                  key: VAULT_TOKEN
-                  optional: true
+                  key: TOKEN_ENCRYPTION_KEYS
             # Kafka SASL/SCRAM + TLS for a managed broker (Aiven). All optional:true so
             # the app still boots with a plaintext broker (local / self-hosted Redpanda),
             # where the kafkaFactory stays plaintext when these are unset.
@@ -212,6 +212,21 @@ spec:
                 secretKeyRef:
                   name: {{ .name }}
                   key: REDIS_TLS_CA
+                  optional: true
+            # Object-store credentials (Cloudflare R2 / any S3). Both optional:true so
+            # the app still boots with the store disabled (empty S3_ACCESS_KEY → the
+            # Reports provider yields a null client, presigned URLs come back null).
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: S3_ACCESS_KEY
+                  optional: true
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: S3_SECRET_KEY
                   optional: true
             {{- end }}
           resources:

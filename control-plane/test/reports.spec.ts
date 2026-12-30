@@ -10,7 +10,6 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pkg from 'pg';
-import NodeVault from 'node-vault';
 import { Client as MinioClient } from 'minio';
 import { decodeJwt } from 'jose';
 import path from 'node:path';
@@ -31,12 +30,11 @@ function cookiesOf(headers: Record<string, unknown>): string {
 // Component E gate (docs/control-plane.md §12): on an engagement reaching a
 // terminal state, GET /:id/report serves the assembled report to its OWNER and
 // every artifact downloads via a working presigned URL — with no write-back into
-// D's tables. Real Postgres + Vault + MinIO via Testcontainers; GitHub is mocked.
+// D's tables. Real Postgres + MinIO via Testcontainers; GitHub is mocked.
 // Engagements + findings are seeded directly (the conductor/worker are C's path,
 // not E's) so this spec exercises only the read/assemble/presign path.
 describe('Reports (E) — assembled report + presigned artifacts for the owner', () => {
   let pg: PostgreSqlContainer;
-  let vault: StartedTestContainer;
   let minio: StartedTestContainer;
   let app: NestFastifyApplication;
   let pool: InstanceType<typeof Pool>;
@@ -50,7 +48,7 @@ describe('Reports (E) — assembled report + presigned artifacts for the owner',
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
 
     // --- real Postgres ---
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -62,18 +60,6 @@ describe('Reports (E) — assembled report + presigned artifacts for the owner',
         '../../src/db/migrations',
       ),
     });
-
-    // --- real Vault Transit (Identity boots the token vault) ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const vaultAdmin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await vaultAdmin.mount({ mount_point: 'transit', type: 'transit' });
-    await vaultAdmin.transitCreateKey({ name: 'github-tokens' });
 
     // --- MinIO (object store) — E's S3 client points here ---
     minio = await new GenericContainer('ghcr.io/muditgarg007/minio:RELEASE.2025-09-07T16-13-09Z')
@@ -123,7 +109,6 @@ describe('Reports (E) — assembled report + presigned artifacts for the owner',
     await app?.close();
     await pool?.end();
     await pg?.stop();
-    await vault?.stop();
     await minio?.stop();
     vi.unstubAllGlobals();
   }, 120_000);

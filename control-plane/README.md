@@ -4,7 +4,7 @@ Trusted API that wraps the attack engine (`harness/`), provisioner, and conducto
 with auth, persistence, a job queue, and a live event fan-out. Full design:
 [`../docs/control-plane.md`](../docs/control-plane.md). Roadmap + exit gates: §12.
 
-**Trusted code that never touches untrusted input** — holds the GitHub token vault
+**Trusted code that never touches untrusted input** — holds the encrypted GitHub tokens
 and mints per-engagement credentials, but repo bytes and the model key never enter
 it. One inbound edge from a sandbox: events pushed *up* (ingest). Never reaches *down*.
 
@@ -12,7 +12,7 @@ it. One inbound edge from a sandbox: events pushed *up* (ingest). Never reaches 
 
 Bun (package manager + workspaces) · **Node 22 runtime** · NestJS (Fastify) · Drizzle
 + Postgres · BullMQ (Redis) · Redpanda (Kafka API) + Schema Registry · Redis Streams
-(SSE last-mile) · Vault Transit (token vault) · S3/MinIO. Bun is the package manager
+(SSE last-mile) · AES-256-GCM token encryption · S3/MinIO. Bun is the package manager
 only; the runtime stays Node 22 (§9.1).
 
 ## Layout — one folder per bounded context (§4)
@@ -36,7 +36,7 @@ src/
     interceptors/         quota + telemetry (quota is middleware, not a domain, §5)
   trpc/                   type-safe command router (SSE excluded)
   domains/
-    identity/             A · users, sessions, github_tokens  → vault/
+    identity/             A · users, sessions, github_tokens  → token-cipher
     repos/                B · repo_cache (deployable probe)
     lifecycle/            C · engagements (SOLE writer of state) → state-machine/, worker/
     telemetry/            D · findings, cost + Kafka log  → ingest/, sse/, consumers/
@@ -47,7 +47,7 @@ src/
 
 | Domain | Owns | Sole writer of |
 |-------|------|----------------|
-| A · Identity | `users`, `sessions`, `github_tokens` | user records + token vault |
+| A · Identity | `users`, `sessions`, `github_tokens` | user records + encrypted tokens |
 | B · Repos | `repo_cache` | cache only |
 | C · Lifecycle | `engagements` (+ state machine, §7) | **engagement state** |
 | D · Telemetry | `findings`, `cost` (projections of the Kafka log) | events / findings / cost |

@@ -19,7 +19,6 @@ import pkg from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client as MinioClient } from 'minio';
-import NodeVault from 'node-vault';
 import { AppModule } from '../src/app.module.js';
 import { IngestTokenService } from '../src/domains/lifecycle/ingest-token.service.js';
 
@@ -132,7 +131,6 @@ describe('Telemetry (D-b) — Kafka Connect S3 sink archives events to MinIO', (
   let minio: StartedTestContainer;
   let connect: StartedTestContainer;
   let pg: PostgreSqlContainer;
-  let vault: StartedTestContainer;
   let redis: StartedTestContainer;
   let app: NestFastifyApplication;
   let ingestTokens: IngestTokenService;
@@ -170,7 +168,7 @@ describe('Telemetry (D-b) — Kafka Connect S3 sink archives events to MinIO', (
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
 
     // --- one shared network: Connect must reach Redpanda + MinIO by alias ---
@@ -258,7 +256,7 @@ describe('Telemetry (D-b) — Kafka Connect S3 sink archives events to MinIO', (
       .withWaitStrategy(Wait.forLogMessage(/Kafka Connect started/))
       .start();
 
-    // --- Postgres + Vault + Redis for the app boot ---
+    // --- Postgres + Redis for the app boot ---
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
     process.env.DATABASE_URL = pg.getConnectionUri();
     const pool = new Pool({ connectionString: pg.getConnectionUri() });
@@ -274,17 +272,6 @@ describe('Telemetry (D-b) — Kafka Connect S3 sink archives events to MinIO', (
       .withExposedPorts(6379)
       .start();
     process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
-
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const vaultAdmin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await vaultAdmin.mount({ mount_point: 'transit', type: 'transit' });
-    await vaultAdmin.transitCreateKey({ name: 'github-tokens' });
 
     // --- the app produces to the SAME broker Connect consumes ---
     process.env.KAFKA_BROKERS = `127.0.0.1:${redpanda.getMappedPort(9092)}`;
@@ -321,7 +308,6 @@ describe('Telemetry (D-b) — Kafka Connect S3 sink archives events to MinIO', (
     await app?.close();
     await pg?.stop();
     await redis?.stop();
-    await vault?.stop();
     await connect?.stop();
     await minio?.stop();
     await redpanda?.stop();

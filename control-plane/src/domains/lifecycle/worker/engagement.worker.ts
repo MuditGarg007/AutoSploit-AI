@@ -154,6 +154,10 @@ export class EngagementWorker {
     // conductor (a Python subprocess, Phase A) can continue the same trace (§6.3).
     // The harness stamps it onto emitted events; ingest extracts it as the parent.
     const traceparent = activeTraceparent();
+    // The conductor inherits this env, but never needs the key that opens every
+    // user's stored token — it gets only this engagement's GITHUB_TOKEN.
+    const conductorEnv = { ...process.env };
+    delete conductorEnv.TOKEN_ENCRYPTION_KEYS;
     const child = spawn(
       cmd,
       [
@@ -175,7 +179,7 @@ export class EngagementWorker {
         // OPENROUTER_API_KEY is deliberately absent — the conductor resolves it
         // from its own env (§6 secret split).
         env: {
-          ...process.env,
+          ...conductorEnv,
           GITHUB_TOKEN: githubToken,
           ...(traceparent ? { TRACEPARENT: traceparent } : {}),
         },

@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { NestFactory } from '@nestjs/core';
 import cookie from '@fastify/cookie';
@@ -10,11 +9,9 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pkg from 'pg';
-import NodeVault from 'node-vault';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppModule } from '../src/app.module.js';
-import { VaultService } from '../src/domains/identity/vault/vault.service.js';
 
 const { Pool } = pkg;
 
@@ -51,14 +48,12 @@ function cookiesOf(headers: Record<string, unknown>): string {
 
 // Component B gate: GET /repos returns the authenticated user's repos, and
 // /repos/:id/deployable correctly flags a known-deployable repo true and a
-// non-deployable one false — token sourced from A (decrypted via Vault), no repo
-// bytes entering the plane (docs/control-plane.md §12 gate B). Real Postgres +
-// real Vault via Testcontainers; GitHub is mocked (the one external call).
-describe('Repos (B) — picker API against real Postgres + Vault', () => {
+// non-deployable one false — token sourced from A (decrypted there), no repo
+// bytes entering the plane (docs/control-plane.md §12 gate B). Real Postgres
+// via Testcontainers; GitHub is mocked (the one external call).
+describe('Repos (B) — picker API against real Postgres', () => {
   let pg: PostgreSqlContainer;
-  let vault: StartedTestContainer;
   let app: NestFastifyApplication;
-  let vaultService: VaultService;
   const fetchSpy = vi.fn();
 
   beforeAll(async () => {
@@ -68,7 +63,7 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
 
     // --- real Postgres ---
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -81,18 +76,6 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
       ),
     });
     await pool.end();
-
-    // --- real Vault Transit ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     // --- mock GitHub ---
     // Auth flow: POST /login/oauth/access_token → token; GET /user → profile.
@@ -125,13 +108,11 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
     );
     await app.register(cookie);
     await app.init();
-    vaultService = app.get(VaultService);
   }, 180_000);
 
   afterAll(async () => {
     await app?.close();
     await pg?.stop();
-    await vault?.stop();
     vi.unstubAllGlobals();
   });
 
@@ -161,7 +142,7 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
     return (refresh.json() as { accessToken: string }).accessToken;
   }
 
-  it('GET /repos returns the user repos, authed with the token decrypted from Vault', async () => {
+  it('GET /repos returns the user repos, authed with the decrypted stored token', async () => {
     const accessToken = await login();
     const res = await app.inject({
       method: 'GET',
@@ -194,7 +175,7 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
     ]);
 
     // Token sourced from A: the Authorization header on the /user/repos call
-    // carries exactly the plaintext that decrypts out of github_tokens.
+    // carries the plaintext, while github_tokens holds only ciphertext.
     const repoCall = fetchSpy.mock.calls.find(
       ([url]) => url === 'https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member',
     );
@@ -205,8 +186,25 @@ describe('Repos (B) — picker API against real Postgres + Vault', () => {
       'SELECT ciphertext FROM github_tokens',
     );
     await p.end();
-    const decrypted = await vaultService.decrypt(rows[0].ciphertext);
-    expect(headers['Authorization']).toBe(`Bearer ${decrypted}`);
+    expect(rows[0].ciphertext).not.toContain(GITHUB_TOKEN);
+    expect(headers['Authorization']).toBe(`Bearer ${GITHUB_TOKEN}`);
+  });
+
+  it('answers 401, not 500, when the stored token cannot be decrypted; login repairs it', async () => {
+    const accessToken = await login();
+    const p = await newPool();
+    // A value written by the retired Vault Transit setup: no key can open it.
+    await p.query("UPDATE github_tokens SET ciphertext = 'vault:v1:vault:v1:b2xk'");
+    await p.end();
+    const listRepos = (token: string) =>
+      app.inject({
+        method: 'GET',
+        url: '/repos',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+    expect((await listRepos(accessToken)).statusCode).toBe(401);
+    expect((await listRepos(await login())).statusCode).toBe(200);
   });
 
   it('flags a repo with a Dockerfile as deployable', async () => {

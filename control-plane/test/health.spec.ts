@@ -37,14 +37,13 @@ describe('GET /health against real Postgres', () => {
     process.env.DATABASE_URL = pg.getConnectionUri();
     // Component A required vars — IdentitySlice/EnvService fail-fast at boot
     // (docs/control-plane.md §4.A). Dummy values are fine here; health doesn't
-    // touch OAuth/Vault.
+    // touch OAuth or token encryption.
     process.env.GITHUB_CLIENT_ID = 'test-client-id';
     process.env.GITHUB_CLIENT_SECRET = 'test-client-secret';
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
-    process.env.VAULT_TOKEN = 'test-root-token';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     app = await NestFactory.create<NestFastifyApplication>(
       AppModule,
       new FastifyAdapter(),

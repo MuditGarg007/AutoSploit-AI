@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { NestFactory } from '@nestjs/core';
 import cookie from '@fastify/cookie';
@@ -10,11 +9,10 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pkg from 'pg';
-import NodeVault from 'node-vault';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppModule } from '../src/app.module.js';
-import { VaultService } from '../src/domains/identity/vault/vault.service.js';
+import { TokenCipherService } from '../src/domains/identity/token-cipher.service.js';
 import { IdentityService } from '../src/domains/identity/identity.service.js';
 
 const { Pool } = pkg;
@@ -35,14 +33,13 @@ function cookiesOf(headers: Record<string, unknown>): string {
 // Component A gate: a fresh user completes the OAuth round-trip; /me returns
 // their identity from a valid session; their GitHub token is persisted as
 // CIPHERTEXT (plaintext never lands in Postgres or logs) and decryptable only
-// through Vault (docs/control-plane.md §12 gate A). Real Postgres + real Vault
+// for the user it belongs to (docs/control-plane.md §12 gate A). Real Postgres
 // via Testcontainers — only GitHub is mocked (the one external call CI can't
 // reach) via a fetch stub at the callback.
-describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () => {
+describe('Identity (A) — OAuth round-trip against real Postgres', () => {
   let pg: PostgreSqlContainer;
-  let vault: StartedTestContainer;
   let app: NestFastifyApplication;
-  let vaultService: VaultService;
+  let cipher: TokenCipherService;
   const fetchSpy = vi.fn();
 
   beforeAll(async () => {
@@ -52,7 +49,7 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
 
     // --- real Postgres ---
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -65,18 +62,6 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
       ),
     });
     await pool.end();
-
-    // --- real Vault Transit ---
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     // --- mock GitHub (the one external call; CI can't hit GitHub) ---
     // POST /login/oauth/access_token → token; GET /user → profile.
@@ -110,13 +95,12 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
     );
     await app.register(cookie);
     await app.init();
-    vaultService = app.get(VaultService);
+    cipher = app.get(TokenCipherService);
   }, 180_000);
 
   afterAll(async () => {
     await app?.close();
     await pg?.stop();
-    await vault?.stop();
     vi.unstubAllGlobals();
   });
 
@@ -251,7 +235,7 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
 
     expect(rows.length).toBe(1);
     const ciphertext = rows[0].ciphertext;
-    expect(ciphertext.startsWith('vault:v1:')).toBe(true);
+    expect(ciphertext.startsWith('enc:v1:')).toBe(true);
     expect(ciphertext).not.toContain(GITHUB_TOKEN);
     expect(ciphertext).not.toContain(Buffer.from(GITHUB_TOKEN).toString('base64'));
 
@@ -260,15 +244,18 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
     expect(String(cb.headers.location)).not.toContain(GITHUB_TOKEN);
   });
 
-  it('decrypts the stored ciphertext back to the GitHub token ONLY through Vault', async () => {
+  it('decrypts the stored ciphertext back to the GitHub token ONLY for its own user', async () => {
     const pool = new Pool({ connectionString: pg.getConnectionUri() });
-    const { rows } = await pool.query<{ ciphertext: string }>(
-      'SELECT ciphertext FROM github_tokens',
+    const { rows } = await pool.query<{ user_id: string; ciphertext: string }>(
+      'SELECT user_id, ciphertext FROM github_tokens',
     );
     await pool.end();
 
-    const decrypted = await vaultService.decrypt(rows[0].ciphertext);
-    expect(decrypted).toBe(GITHUB_TOKEN);
+    const { user_id: userId, ciphertext } = rows[0];
+    expect(cipher.decrypt(ciphertext, { userId, field: 'access' })).toBe(GITHUB_TOKEN);
+    expect(() =>
+      cipher.decrypt(ciphertext, { userId: 'someone-else', field: 'access' }),
+    ).toThrow();
   });
 
   it('getGithubToken refreshes an expired GitHub token and persists the rotated pair', async () => {
@@ -302,7 +289,9 @@ describe('Identity (A) — OAuth round-trip against real Postgres + Vault', () =
       access_expires_at: Date;
     }>('SELECT ciphertext, access_expires_at FROM github_tokens');
     await pool.end();
-    expect(await vaultService.decrypt(after[0].ciphertext)).toBe(REFRESHED_TOKEN);
+    expect(cipher.decrypt(after[0].ciphertext, { userId, field: 'access' })).toBe(
+      REFRESHED_TOKEN,
+    );
     expect(new Date(after[0].access_expires_at).getTime()).toBeGreaterThan(Date.now());
   });
 

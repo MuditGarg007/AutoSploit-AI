@@ -1,11 +1,11 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { DRIZZLE, type Db } from '../../db/drizzle.module.js';
 import { EnvService } from '../../config/env.service.js';
 import { githubTokens, sessions, users } from './identity.schema.js';
-import { VaultService } from './vault/vault.service.js';
+import { TokenCipherService, type TokenContext } from './token-cipher.service.js';
 
 export interface SessionUser {
   id: string;
@@ -33,19 +33,21 @@ interface GithubTokenGrant {
 }
 
 // Sole writer of users / sessions / github_tokens (docs/control-plane.md §4.A).
-// Token writes go through VaultService first so only ciphertext reaches Postgres
+// Token writes go through TokenCipherService first so only ciphertext reaches Postgres
 // (§12 gate A). Refresh tokens are stored as keyed HMAC-SHA256 (peppered with
 // JWT_REFRESH_SECRET) so a sessions-table leak never yields a usable token.
 @Injectable()
 export class IdentityService {
+  private readonly logger = new Logger(IdentityService.name);
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Db,
     @Inject(EnvService) private readonly env: EnvService,
-    @Inject(VaultService) private readonly vault: VaultService,
+    @Inject(TokenCipherService) private readonly cipher: TokenCipherService,
   ) {}
 
   // Login IS the consent record: upsert the user from the GitHub identity, store
-  // the access token as vault ciphertext, and issue a fresh session. All-or-
+  // the access token as ciphertext, and issue a fresh session. All-or-
   // nothing via a transaction so a failure never leaves a partial write.
   async completeGitHubLogin(input: {
     githubId: string;
@@ -57,10 +59,6 @@ export class IdentityService {
     expiresInSec?: number;
     refreshExpiresInSec?: number;
   }): Promise<IssuedSession> {
-    const ciphertext = await this.vault.encrypt(input.githubToken);
-    const refreshCiphertext = input.refreshToken
-      ? await this.vault.encrypt(input.refreshToken)
-      : null;
     const now = Date.now();
     const accessExpiresAt =
       input.expiresInSec != null ? new Date(now + input.expiresInSec * 1000) : null;
@@ -90,6 +88,14 @@ export class IdentityService {
           .returning();
         record = updated[0];
       }
+      // Encrypted here because the ciphertext is bound to the user id.
+      const ciphertext = this.cipher.encrypt(input.githubToken, {
+        userId: record.id,
+        field: 'access',
+      });
+      const refreshCiphertext = input.refreshToken
+        ? this.cipher.encrypt(input.refreshToken, { userId: record.id, field: 'refresh' })
+        : null;
       await tx
         .insert(githubTokens)
         .values({
@@ -203,7 +209,7 @@ export class IdentityService {
 
   // A→B/C boundary: hands out the user's decrypted GitHub token (plaintext) to
   // slices that legitimately need it — B (picker) and C (dispatch). Reading the
-  // vault entry still goes through A alone; no other slice queries github_tokens
+  // token still goes through A alone; no other slice queries github_tokens
   // (docs/control-plane.md §4.A, §5 rule 1).
   async getGithubToken(userId: string): Promise<string | null> {
     const row = (
@@ -218,12 +224,12 @@ export class IdentityService {
     // Non-expiring token (classic OAuth App) or no refresh material: the stored
     // access token is good forever — use it as today.
     if (!row.accessExpiresAt || !row.refreshCiphertext) {
-      return this.vault.decrypt(row.ciphertext);
+      return this.decryptToken(row.ciphertext, { userId, field: 'access' });
     }
 
     // Still valid (with skew so we never hand out a token about to be rejected).
     if (row.accessExpiresAt.getTime() - GITHUB_TOKEN_SKEW_SEC * 1000 > Date.now()) {
-      return this.vault.decrypt(row.ciphertext);
+      return this.decryptToken(row.ciphertext, { userId, field: 'access' });
     }
 
     // Access token expired/expiring. If the refresh token is itself dead, the
@@ -232,12 +238,27 @@ export class IdentityService {
       return null;
     }
 
-    const refreshToken = await this.vault.decrypt(row.refreshCiphertext);
+    const refreshToken = this.decryptToken(row.refreshCiphertext, { userId, field: 'refresh' });
+    if (!refreshToken) return null;
     const grant = await this.refreshGithubToken(refreshToken);
     if (!grant) return null; // refresh rejected → re-login
 
     await this.persistGithubGrant(userId, grant);
     return grant.accessToken;
+  }
+
+  // An undecryptable token (its key was lost or retired, or the row was altered) is
+  // as good as no token: null makes callers answer 401 instead of 500, and the next
+  // login overwrites the row. Logged, since it usually means a key was misconfigured.
+  private decryptToken(ciphertext: string, context: TokenContext): string | null {
+    try {
+      return this.cipher.decrypt(ciphertext, context);
+    } catch (err) {
+      this.logger.error(
+        `cannot decrypt the GitHub ${context.field} token of user ${context.userId}: ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   // Exchange a refresh token for a fresh access+refresh pair (GitHub rotates both
@@ -287,14 +308,17 @@ export class IdentityService {
   // Persist a refreshed grant back to github_tokens. Keeps the prior refresh
   // ciphertext/expiry when GitHub omits a new one (it normally rotates both).
   private async persistGithubGrant(userId: string, grant: GithubTokenGrant): Promise<void> {
-    const ciphertext = await this.vault.encrypt(grant.accessToken);
+    const ciphertext = this.cipher.encrypt(grant.accessToken, { userId, field: 'access' });
     const set: Record<string, unknown> = {
       ciphertext,
       accessExpiresAt: grant.accessExpiresAt,
       updatedAt: new Date(),
     };
     if (grant.refreshToken) {
-      set.refreshCiphertext = await this.vault.encrypt(grant.refreshToken);
+      set.refreshCiphertext = this.cipher.encrypt(grant.refreshToken, {
+        userId,
+        field: 'refresh',
+      });
       set.refreshExpiresAt = grant.refreshExpiresAt;
     }
     await this.db.update(githubTokens).set(set).where(eq(githubTokens.userId, userId));

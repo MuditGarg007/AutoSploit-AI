@@ -36,10 +36,10 @@ export const githubTokens = pgTable('github_tokens', {
   userId: uuid('user_id')
     .primaryKey()
     .references(() => users.id),
-  // Vault Transit ciphertext (vault:v1:...) of the GitHub access token. The key
-  // never enters the app.
+  // AES-256-GCM ciphertext (enc:v1:...) of the GitHub access token, written by
+  // TokenCipherService. The key is never stored in the database.
   ciphertext: text('ciphertext').notNull(),
-  // Vault ciphertext of the GitHub refresh token, when the OAuth app issues
+  // Ciphertext (same format) of the GitHub refresh token, when the OAuth app issues
   // expiring user tokens (GitHub App with "expire user tokens" on). NULL for a
   // classic OAuth App / non-expiring token, in which case the access token above
   // is used as-is and never refreshed. Refreshing rotates BOTH tokens, so this

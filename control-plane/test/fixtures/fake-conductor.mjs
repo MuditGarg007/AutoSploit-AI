@@ -29,6 +29,11 @@ mkdirSync(workdir, { recursive: true });
 const token = process.env.GITHUB_TOKEN ?? '';
 // Marker the spec reads back to prove the token reached the conductor env.
 writeFileSync(path.join(workdir, 'token-seen'), token ? 'present' : 'absent');
+// The key that decrypts every stored token must NOT reach the conductor.
+writeFileSync(
+  path.join(workdir, 'token-key-seen'),
+  process.env.TOKEN_ENCRYPTION_KEYS ? 'present' : 'absent',
+);
 
 const ts = new Date().toISOString();
 const emit = (type, data) => console.log(JSON.stringify({ ts, type, data }));

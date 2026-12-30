@@ -13,9 +13,9 @@
 #                 node binary into a python image is far cheaper than making a
 #                 full CPython + its C-extension libs work inside a node image.
 #
-# The image carries NO secrets: GitHub tokens / ingest signing keys / Vault are
-# injected at deploy time as k8s Secrets / Vault, and OPENROUTER_API_KEY is still
-# never BAKED here. Note the hardening shift: with architecture A the conductor
+# The image carries NO secrets: GitHub tokens / ingest signing keys / token
+# encryption keys are injected at deploy time as k8s Secrets, and OPENROUTER_API_KEY
+# is still never BAKED here. Note the hardening shift: with architecture A the conductor
 # runs inside the plane pod, so the model key is now injected into that pod's env
 # at deploy time (Helm secretRef) — it no longer lives only in a separate
 # conductor pod. That relaxes the §6 secret-split SEAM-2 boundary by design

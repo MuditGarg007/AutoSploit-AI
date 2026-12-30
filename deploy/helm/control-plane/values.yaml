@@ -1,5 +1,5 @@
 # Values for the control-plane chart (docs/component-h-hardening.md §8.2). Secrets
-# are injected at deploy time via Vault k8s auth or k8s Secrets — NEVER baked into
+# are injected at deploy time via k8s Secrets — NEVER baked into
 # the image (§8.1).
 #
 # OPENROUTER_API_KEY: the engagement-pipeline fat-image path (handoff #2,
@@ -63,7 +63,7 @@ probes:
   livenessPath: /health
   readinessPath: /health
 
-# External dependencies the plane depends on (Postgres / Redis / Redpanda / Vault /
+# External dependencies the plane depends on (Postgres / Redis / Redpanda /
 # S3). Parameterized as endpoints; on the self-hosted VPS these point at the
 # ops-managed deps stood up in-namespace (docs/vps-h3-runbook.md §5.3), set via
 # `--set external.*`. Subcharts for stateful deps are intentionally OUT of scope here —
@@ -95,9 +95,17 @@ external:
   kafkaBrokers: ""
   # Schema Registry (Karapace) is unused — pipeline is plain JSON. Keep empty.
   schemaRegistryUrl: ""
-  vaultAddr: http://vault:8200
+  # Object store for reports (slice E). Default points at the never-deployed in-cluster
+  # minio. For Cloudflare R2 (the free managed target) set per-deploy to the account
+  # endpoint and keep the bucket name, e.g.
+  #   --set external.s3Endpoint=https://<account_id>.r2.cloudflarestorage.com
+  #   --set external.s3Region=auto
+  # Access key id / secret come from control-plane-secrets (S3_ACCESS_KEY/S3_SECRET_KEY,
+  # both optional — empty leaves the object store disabled and presigned URLs null).
   s3Endpoint: http://minio:9000
   s3Bucket: autosploit-reports
+  # SigV4 signing region. R2 requires 'auto'; MinIO ignores it.
+  s3Region: auto
 
 # Environment variables applied to BOTH app + worker from values. Secret values are
 # referenced by name (`secretKeyRef`) only — never inlined here.
@@ -112,8 +120,14 @@ env:
   FRONTEND_URL: http://localhost:3000
 
 # Reference to the k8s Secret that holds the shared secrets
-# (INGEST_TOKEN_SIGNING_KEY, JWT_* , GITHUB_* OAuth, VAULT_DEV token when using a
-# local vault). Values come from an external Secret name, never committed.
+# (INGEST_TOKEN_SIGNING_KEY, JWT_* , GITHUB_* OAuth, TOKEN_ENCRYPTION_KEYS). Values
+# come from an external Secret name, never committed.
+#
+# TOKEN_ENCRYPTION_KEYS encrypts the GitHub tokens stored in Postgres. Format:
+# `<keyId>:<base64 32-byte key>[,...]` (generate a key with `openssl rand -base64 32`).
+# The first key encrypts and every listed key decrypts, so rotate by prepending a new
+# one. Keep an offline copy: without the key, stored tokens are unreadable and every
+# user must log in again.
 secretRef:
   name: control-plane-secrets
 
@@ -184,13 +198,7 @@ registryMapper:
 serviceAccount:
   create: true
   name: ""
-  # The plane's own ServiceAccount is wired to Vault's k8s auth method
-  # (§9.1 / §8.2) so VaultService authenticates with the pod identity instead of
-  # a static bootstrap secret (EnvService keys off KUBERNETES_SERVICE_HOST).
-  annotations:
-    vault.hashicorp.com/agent-inject: "false"
-    # When Vault Agent deploys (ops preference), mount the transit key here:
-    vault.hashicorp.com/agent-pre-populate-only: "true"
+  annotations: {}
 
 # Horizontal autoscaling (optional; default off — singular long-lived workload).
 hpa:

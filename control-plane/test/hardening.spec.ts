@@ -11,7 +11,6 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Kafka } from 'kafkajs';
-import NodeVault from 'node-vault';
 import pkg from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +24,7 @@ import { activeTraceparent } from '../src/domains/lifecycle/lifecycle.service.js
 const { Pool } = pkg;
 
 // Component H gate (docs/component-h-hardening.md §5, §13): the two security seams
-// hold under adversarial tests. Real Postgres + Redis + Vault + Redpanda via
+// hold under adversarial tests. Real Postgres + Redis + Redpanda via
 // Testcontainers; GitHub mocked for the login dance only. Covers:
 //   §5.1  only ingest is inbound (application layer — every non-ingest route
 //         rejects an engagement credential; ingest with the right token → 202)
@@ -37,7 +36,6 @@ const { Pool } = pkg;
 describe('Hardening (H) — adversarial proofs on the real stack', () => {
   let pg: PostgreSqlContainer;
   let redis: StartedTestContainer;
-  let vault: StartedTestContainer;
   let redpanda: Awaited<ReturnType<RedpandaContainer['start']>>;
   let app: NestFastifyApplication;
   let env: EnvService;
@@ -76,7 +74,7 @@ describe('Hardening (H) — adversarial proofs on the real stack', () => {
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
 
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -94,17 +92,6 @@ describe('Hardening (H) — adversarial proofs on the real stack', () => {
       .withExposedPorts(6379)
       .start();
     process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
-
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     redpanda = await new RedpandaContainer('redpandadata/redpanda:latest').start();
     process.env.KAFKA_BROKERS = redpanda.getBootstrapServers();
@@ -147,7 +134,6 @@ describe('Hardening (H) — adversarial proofs on the real stack', () => {
     await app?.close();
     await pg?.stop();
     await redis?.stop();
-    await vault?.stop();
     await redpanda?.stop();
     vi.unstubAllGlobals();
   }, 60_000);

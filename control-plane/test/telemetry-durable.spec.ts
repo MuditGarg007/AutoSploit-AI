@@ -14,7 +14,6 @@ import pkg from 'pg';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Kafka } from 'kafkajs';
-import NodeVault from 'node-vault';
 import { AppModule } from '../src/app.module.js';
 import { IngestTokenService } from '../src/domains/lifecycle/ingest-token.service.js';
 import { ProjectorConsumer } from '../src/domains/telemetry/consumers/projector.consumer.js';
@@ -30,7 +29,6 @@ const { Pool } = pkg;
 describe('Telemetry (D-b) — durable consumers: projector + audit, rebuildable by replay', () => {
   let pg: PostgreSqlContainer;
   let redis: StartedTestContainer;
-  let vault: StartedTestContainer;
   let redpanda: Awaited<ReturnType<RedpandaContainer['start']>>;
   let app: NestFastifyApplication;
   let ingestTokens: IngestTokenService;
@@ -68,7 +66,7 @@ describe('Telemetry (D-b) — durable consumers: projector + audit, rebuildable 
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/auth/callback';
     process.env.JWT_ACCESS_SECRET = 'test-access-secret';
     process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     process.env.INGEST_TOKEN_SIGNING_KEY = 'test-ingest-signing-key';
 
     pg = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -86,17 +84,6 @@ describe('Telemetry (D-b) — durable consumers: projector + audit, rebuildable 
       .withExposedPorts(6379)
       .start();
     process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
-
-    vault = await new GenericContainer('hashicorp/vault:1.15')
-      .withExposedPorts(8200)
-      .withCommand(['server', '-dev', '-dev-root-token-id', 'root-token'])
-      .start();
-    const vaultEndpoint = `http://${vault.getHost()}:${vault.getMappedPort(8200)}`;
-    process.env.VAULT_ADDR = vaultEndpoint;
-    process.env.VAULT_TOKEN = 'root-token';
-    const admin = NodeVault({ endpoint: vaultEndpoint, token: 'root-token' });
-    await admin.mount({ mount_point: 'transit', type: 'transit' });
-    await admin.transitCreateKey({ name: 'github-tokens' });
 
     redpanda = await new RedpandaContainer('redpandadata/redpanda:latest').start();
     process.env.KAFKA_BROKERS = redpanda.getBootstrapServers();
@@ -133,7 +120,6 @@ describe('Telemetry (D-b) — durable consumers: projector + audit, rebuildable 
     await app?.close();
     await pg?.stop();
     await redis?.stop();
-    await vault?.stop();
     await redpanda?.stop();
     vi.unstubAllGlobals();
   }, 60_000);

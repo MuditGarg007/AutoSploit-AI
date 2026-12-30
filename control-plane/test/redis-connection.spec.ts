@@ -18,7 +18,7 @@ describe('buildRedisConnectionOptions (Valkey auth/TLS wiring)', () => {
     process.env.GITHUB_CALLBACK_URL = 'http://localhost:3000/cb';
     process.env.JWT_ACCESS_SECRET = 'x';
     process.env.JWT_REFRESH_SECRET = 'x';
-    process.env.VAULT_TRANSIT_KEY = 'github-tokens';
+    process.env.TOKEN_ENCRYPTION_KEYS = `test:${Buffer.alloc(32, 1).toString('base64')}`;
     delete process.env.REDIS_USERNAME;
     delete process.env.REDIS_PASSWORD;
     delete process.env.REDIS_TLS_CA;

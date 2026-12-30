@@ -84,14 +84,10 @@ export class EnvService {
   readonly accessTokenTtlSec = Number(process.env.ACCESS_TOKEN_TTL_SEC ?? 15 * 60);
   readonly refreshTokenTtlSec = Number(process.env.REFRESH_TOKEN_TTL_SEC ?? 30 * 24 * 60 * 60);
 
-  // --- Vault (token vault, Transit engine, k8s auth — §9.1) ---
-  // KUBERNETES_SERVICE_HOST is injected by k8s, not read from .env; when it is
-  // set, VaultService authenticates with the pod service-account token. Outside
-  // k8s (local dev + Testcontainers) the client falls back to VAULT_TOKEN, so
-  // there is no static bootstrap secret in the app image.
-  readonly vaultAddr = process.env.VAULT_ADDR ?? 'http://localhost:8200';
-  readonly vaultTransitKey = this.required('VAULT_TRANSIT_KEY');
-  readonly vaultToken = process.env.VAULT_TOKEN ?? process.env.VAULT_DEV_ROOT_TOKEN_ID ?? '';
+  // --- GitHub-token encryption at rest (§9.1) ---
+  // "<keyId>:<base64 32-byte key>[,...]"; the first key encrypts, all decrypt.
+  // TokenCipherService parses and validates it at boot.
+  readonly tokenEncryptionKeys = this.required('TOKEN_ENCRYPTION_KEYS');
 
   // --- Telemetry (slice D, P4) — Kafka backbone + S3 sink ---
   // Optional-but-fail-fast-on-use (pattern: ingestTokenSigningKey): the app must
@@ -122,6 +118,10 @@ export class EnvService {
   readonly s3Bucket = process.env.S3_BUCKET ?? 'autosploit-reports';
   readonly s3AccessKey = process.env.S3_ACCESS_KEY ?? '';
   readonly s3SecretKey = process.env.S3_SECRET_KEY ?? '';
+  // SigV4 signing region for the object store. Cloudflare R2 ignores the bucket
+  // location but requires the signing region to be 'auto'; MinIO ignores it. Keeping
+  // it explicit also skips minio-js's getBucketLocation round-trip on first presign.
+  readonly s3Region = process.env.S3_REGION ?? 'auto';
   // TTL (seconds) of the presigned artifact download URLs the report serves.
   // Short by default — the URL is minted per request, not stored (§4.E).
   readonly reportUrlTtlS = Number(process.env.REPORT_URL_TTL_S ?? 15 * 60);
