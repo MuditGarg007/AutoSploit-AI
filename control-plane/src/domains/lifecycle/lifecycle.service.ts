@@ -103,7 +103,7 @@ export class LifecycleService {
     const probe = await this.repos.probeDeployable(input.userId, input.repoId);
     if (!probe.deployable) {
       throw new BadRequestException(
-        'Repo is not deployable (no Dockerfile/compose)',
+        'Repo is not deployable (no Dockerfile, compose file, or recognized language runtime)',
       );
     }
 

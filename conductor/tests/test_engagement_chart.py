@@ -99,7 +99,9 @@ def test_attacker_key_is_a_secret_ref_never_inlined(objects):
 
 def test_target_has_no_key_and_no_config_mount(objects):
     container = objects[("Pod", "target")]["spec"]["containers"][0]
-    assert "env" not in container
+    # PORT is the only env the target gets: a literal, never a secret reference.
+    assert container["env"] == [{"name": "PORT", "value": "80"}]
+    assert "envFrom" not in container
     assert "volumeMounts" not in container
 
 

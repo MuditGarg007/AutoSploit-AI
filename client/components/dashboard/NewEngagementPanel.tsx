@@ -211,8 +211,9 @@ function Picker({ onClose }: { onClose: () => void }) {
               New engagement
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Pick a repository to deploy and attack in isolation. Only repos
-              with a Dockerfile or compose file can be deployed.
+              Pick a repository to deploy and attack in isolation. A repo
+              needs a Dockerfile, a compose file, or a recognized language
+              manifest such as package.json or requirements.txt at its root.
             </p>
           </div>
           <button
@@ -342,8 +343,9 @@ function Picker({ onClose }: { onClose: () => void }) {
         <div className="border-t border-white/10 px-5 py-4">
           {selected != null && deployable === false && !probing && (
             <p className="mb-3 text-sm text-muted">
-              This repository has no Dockerfile or compose file, so it cannot be
-              deployed. Pick a deployable one.
+              This repository has no Dockerfile, compose file, or recognized
+              language manifest at its root, so it cannot be deployed. Pick a
+              deployable one.
             </p>
           )}
 

@@ -16,5 +16,10 @@ spec:
   containers:
     - name: target
       image: {{ .Values.target.image | quote }}
+      # Buildpack-built apps bind $PORT (Render/Heroku convention) instead of a fixed
+      # EXPOSE, so hand them the port the Service forwards to.
+      env:
+        - name: PORT
+          value: {{ .Values.target.targetPort | default .Values.target.port | quote }}
       ports:
         - containerPort: {{ .Values.target.targetPort | default .Values.target.port }}

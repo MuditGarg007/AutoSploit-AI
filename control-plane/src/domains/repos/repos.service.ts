@@ -14,6 +14,44 @@ const DEPLOYABLE_ROOT_FILES = [
   'Dockerfile',
 ];
 
+// Language-runtime markers: a repo without a Dockerfile is still buildable when one
+// of these sits at its root, because the conductor synthesizes a Dockerfile with
+// Nixpacks. Keep in sync with the provisioner's build/detect.py, which decides at
+// build time; repos.spec.ts fails when the two lists drift.
+export const RUNTIME_ROOT_FILES = [
+  'package.json',
+  'requirements.txt',
+  'pyproject.toml',
+  'Pipfile',
+  'setup.py',
+  'go.mod',
+  'Cargo.toml',
+  'Gemfile',
+  'composer.json',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'mix.exs',
+  'deno.json',
+  'deno.jsonc',
+  'pubspec.yaml',
+  'Package.swift',
+  'project.clj',
+  'deps.edn',
+  'build.zig',
+  'shard.yml',
+  'stack.yaml',
+];
+export const RUNTIME_ROOT_EXTENSIONS = ['.csproj', '.fsproj', '.vbproj', '.whl'];
+
+function isDeployableRootFile(name: string): boolean {
+  return (
+    DEPLOYABLE_ROOT_FILES.includes(name) ||
+    RUNTIME_ROOT_FILES.includes(name) ||
+    RUNTIME_ROOT_EXTENSIONS.some((ext) => name.endsWith(ext))
+  );
+}
+
 // Shape of the GitHub REST /user/repos response we map (docs/control-plane.md §4.B).
 export interface GitHubRepo {
   id: number;
@@ -51,7 +89,8 @@ export class ReposService {
   }
 
   // The deployable probe — presence of docker-compose.yml / compose.yaml /
-  // Dockerfile at the repo root (overview.md §2.1 ladder steps 1–2). The :id is
+  // Dockerfile (overview.md §2.1 ladder steps 1–2) or a language-runtime marker
+  // (the Nixpacks buildpack tier) at the repo root. The :id is
   // matched against the user's own repo list, so an id outside it is a 404
   // (ownership, not existence). Probes the contents listing only — entry names,
   // never file bytes.
@@ -70,8 +109,7 @@ export class ReposService {
       token,
     );
     const body = (await res.json()) as Array<{ name?: string }>;
-    const rootNames = new Set(body.map((entry) => entry.name));
-    const deployable = DEPLOYABLE_ROOT_FILES.some((f) => rootNames.has(f));
+    const deployable = body.some((entry) => isDeployableRootFile(entry.name ?? ''));
     return { fullName: repo.fullName, deployable };
   }
 

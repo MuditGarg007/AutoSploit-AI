@@ -88,7 +88,8 @@ slice writes a user or a token.
 
 ### 4.B Repos
 Read-through proxy to the GitHub API: list the user's repos and flag which are
-**deployable** (probe for `docker-compose.yml` / `Dockerfile` — the §2.1 ladder gate).
+**deployable** (probe for `docker-compose.yml` / `Dockerfile` — the §2.1 ladder gate —
+or a language-runtime marker such as `package.json`, built via Nixpacks).
 Depends on A for the token. Holds no authoritative state.
 
 ### 4.C Lifecycle
@@ -408,7 +409,8 @@ top once C and D exist.
 - **Details.**
   - Read-through proxy to the GitHub API, using A's token; `GET /repos`,
     `GET /repos/:id/deployable`.
-  - Deployable probe = presence of `docker-compose.yml` / `Dockerfile` (the §2.1 ladder gate).
+  - Deployable probe = presence of `docker-compose.yml` / `Dockerfile` (the §2.1 ladder gate)
+    or a language-runtime marker (Nixpacks buildpack tier).
   - Optional `repo_cache` (cache only; sole writer of it).
 - **Exit gate.** `GET /repos` returns the authenticated user's repos, and
   `/repos/:id/deployable` correctly flags a known-deployable repo `true` and a

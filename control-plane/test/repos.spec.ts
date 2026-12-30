@@ -9,9 +9,14 @@ import {
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pkg from 'pg';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppModule } from '../src/app.module.js';
+import {
+  RUNTIME_ROOT_EXTENSIONS,
+  RUNTIME_ROOT_FILES,
+} from '../src/domains/repos/repos.service.js';
 
 const { Pool } = pkg;
 
@@ -256,6 +261,53 @@ describe('Repos (B) — picker API against real Postgres', () => {
       fullName: 'alice/app-docker',
       deployable: true,
     });
+  });
+
+  it.each(['package.json', 'requirements.txt', 'go.mod', 'App.csproj'])(
+    'flags a Dockerfile-less repo with %s as deployable (buildpack tier)',
+    async (marker) => {
+      const accessToken = await login();
+      const original = fetchSpy.getMockImplementation()!;
+      fetchSpy.mockImplementation(async (url: string, init?: RequestInit) =>
+        url === 'https://api.github.com/repos/alice/app-plain/contents/'
+          ? { ok: true, json: async () => [{ name: 'README.md' }, { name: marker }] }
+          : original(url, init),
+      );
+      try {
+        const res = await app.inject({
+          method: 'GET',
+          url: '/repos/102/deployable',
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toEqual({ fullName: 'alice/app-plain', deployable: true });
+      } finally {
+        fetchSpy.mockImplementation(original);
+      }
+    },
+  );
+
+  it('recognizes exactly the runtime markers the provisioner builds from', () => {
+    const source = readFileSync(
+      path.resolve(
+        fileURLToPath(import.meta.url),
+        '../../../provisioner/src/autosploit_provisioner/build/detect.py',
+      ),
+      'utf8',
+    );
+    const table = (name: string) => {
+      const body = source.match(
+        new RegExp(`^${name}[^\\n]*= \\(\\n([\\s\\S]*?)^\\)`, 'm'),
+      )![1];
+      // Each row is ("runtime", ("marker", ...)): keep only the inner tuple.
+      return [...body.matchAll(/\("\w+", \(([^)]*)\)\)/g)].flatMap((row) =>
+        [...row[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]),
+      );
+    };
+    expect([...RUNTIME_ROOT_FILES].sort()).toEqual(table('_RUNTIME_MARKERS').sort());
+    expect(RUNTIME_ROOT_EXTENSIONS.map((ext) => `*${ext}`).sort()).toEqual(
+      table('_RUNTIME_GLOBS').sort(),
+    );
   });
 
   it('flags a repo with neither file as NOT deployable', async () => {

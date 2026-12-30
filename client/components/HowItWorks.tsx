@@ -13,7 +13,7 @@ const STEPS = [
   {
     n: "02",
     title: "Pick a repo",
-    body: "Choose the app you want tested. If it ships a docker-compose.yml or a Dockerfile, it's ready to go.",
+    body: "Choose the app you want tested. A Dockerfile works, and so does a standard project with a package.json, requirements.txt, or go.mod.",
   },
   {
     n: "03",
