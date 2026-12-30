@@ -14,12 +14,15 @@ no half-built run.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from docker.errors import BuildError
 from docker.models.containers import Container
 
 from ..contracts.errors import BuildFailed
 from ..contracts.plan import BuildPlan
 from ..docker_env import docker_client
+from .nixpacks import emit_dockerfile
 
 # The label key teardown queries (`docker ps -f label=engagement=<id>`), kept here
 # because the booter is the one slice that stamps it on.
@@ -32,15 +35,20 @@ _BUILD_LOG_TAIL_LINES = 40
 def boot(plan: BuildPlan, tag: str, engagement_id: str) -> Container:
     """Build `plan` as `tag`, then run it detached + port-published + labeled.
 
-    Raises `BuildFailed` (carrying a `.log_tail`, §8) if the build fails, before any
-    container is created. On success returns the running, `engagement`-labeled
-    container for discovery to inspect.
+    For a `buildpack` plan a Dockerfile is synthesized from the source first
+    (Nixpacks, no Docker daemon) and the build proceeds identically. Raises
+    `BuildFailed` (carrying a `.log_tail`, §8) if the synth or the build fails,
+    before any container is created. On success returns the running,
+    `engagement`-labeled container for discovery to inspect.
     """
     client = docker_client()
+    # buildpack: no hand-written Dockerfile — synthesize one, then build it like any
+    # other. emit_dockerfile raises BuildFailed (with a log tail) on its own failures.
+    dockerfile = emit_dockerfile(plan.context) if plan.branch == "buildpack" else plan.dockerfile
     try:
         client.images.build(
             path=str(plan.context),
-            dockerfile=_dockerfile_arg(plan),
+            dockerfile=_dockerfile_arg(dockerfile, plan.context),
             tag=tag,
             rm=True,
             forcerm=True,  # drop intermediate containers even on a failed build
@@ -66,13 +74,13 @@ def _run_labeled(client, image_ref: str, engagement_id: str) -> Container:
     )
 
 
-def _dockerfile_arg(plan: BuildPlan) -> str:
-    """docker-py wants `dockerfile` relative to the build context; derive it from the plan."""
+def _dockerfile_arg(dockerfile: Path, context: Path) -> str:
+    """docker-py wants `dockerfile` relative to the build context; derive it here."""
     try:
-        return str(plan.dockerfile.relative_to(plan.context))
+        return str(dockerfile.relative_to(context))
     except ValueError:
         # Dockerfile outside the context dir — fall back to its bare name.
-        return plan.dockerfile.name
+        return dockerfile.name
 
 
 def _build_failed(exc: BuildError) -> BuildFailed:

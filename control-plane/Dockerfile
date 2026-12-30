@@ -50,6 +50,30 @@ FROM gcr.io/go-containerregistry/crane:v0.22.1 AS crane
 # `helm`).
 FROM alpine/helm:3.16.2 AS helm
 
+# ---------- nixpacks binary (buildpack branch, no-Dockerfile targets) ----------
+# The conductor's buildpack branch synthesizes a Dockerfile from a Dockerfile-less
+# target repo by shelling `nixpacks build <ctx> --out <ctx>` (emit mode). With
+# architecture A the conductor runs in-process in the plane pod, so the binary has
+# to live in THIS image. Emit only WRITES a Dockerfile — it needs neither nix nor a
+# Docker daemon (the generated Dockerfile's nix RUN steps execute later, inside the
+# Kaniko build Pod, off the pinned nixpacks base). So we lift just the static binary.
+# The x86_64 musl build is a self-contained static binary, so it runs on the
+# glibc-based python-slim runtime below without extra libs. Pinned so plane builds
+# are reproducible; bump the ARG to upgrade.
+FROM debian:bookworm-slim AS nixpacks
+ARG NIXPACKS_VERSION=1.41.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+# amd64 → the x86_64 musl asset (the plane box is x86_64). The tarball holds a single
+# `nixpacks` binary at its root.
+RUN set -eux; \
+    url="https://github.com/railwayapp/nixpacks/releases/download/v${NIXPACKS_VERSION}/nixpacks-v${NIXPACKS_VERSION}-x86_64-unknown-linux-musl.tar.gz"; \
+    curl -fsSL "$url" -o /tmp/nixpacks.tar.gz; \
+    tar -xzf /tmp/nixpacks.tar.gz -C /usr/local/bin nixpacks; \
+    chmod +x /usr/local/bin/nixpacks; \
+    /usr/local/bin/nixpacks --version
+
 # ---------- node binary source ----------
 # The control-plane app runs `node dist/main.js`. node:22-slim's node is a
 # self-contained binary (glibc + libstdc++ only), so we lift just the binary into
@@ -99,6 +123,9 @@ RUN groupadd -r autosploit && useradd -r -g autosploit -m autosploit
 COPY --from=node-bin /usr/local/bin/node /usr/local/bin/node
 COPY --from=crane /ko-app/crane /usr/local/bin/crane
 COPY --from=helm /usr/bin/helm /usr/local/bin/helm
+# nixpacks: the conductor's buildpack branch shells it to emit a Dockerfile for a
+# Dockerfile-less target (see the nixpacks stage above).
+COPY --from=nixpacks /usr/local/bin/nixpacks /usr/local/bin/nixpacks
 # The conductor venv (self-contained; its console script is /app/conductor/.venv/bin/conductor).
 COPY --from=conductor-build --chown=autosploit:autosploit /app/conductor/.venv /app/conductor/.venv
 # The per-engagement Helm chart the conductor's --k8s path installs (M9). With

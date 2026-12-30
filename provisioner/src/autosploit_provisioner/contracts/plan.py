@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Literal
 
 SourceKind = Literal["git", "local", "image"]
-BuildBranch = Literal["dockerfile"]  # Phase A: Dockerfile only. compose/buildpacks deferred (§9)
+# "dockerfile": a real Dockerfile in the context. "buildpack": no Dockerfile, but a
+# known language runtime was detected (package.json, requirements.txt, go.mod, …) and
+# a Dockerfile is synthesized from the source at build time (Render-style zero-config,
+# via Nixpacks). compose is still deferred (§9).
+BuildBranch = Literal["dockerfile", "buildpack"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,10 +39,14 @@ class Source:
 class BuildPlan:
     """How to produce a runnable image (docs/provisioner.md §4 row 2).
 
-    Phase A has one branch: build the `dockerfile` in `context`. For an
+    `branch="dockerfile"`: build the `dockerfile` in `context`. `branch="buildpack"`:
+    no Dockerfile in the context — `dockerfile` is None here and the booter
+    synthesizes one from the source (Nixpacks) before building. `runtime` names the
+    language the detector matched (buildpack branch only; None for dockerfile). For an
     already-built image the resolver is skipped and the booter runs it directly.
     """
 
     branch: BuildBranch
     context: Path
-    dockerfile: Path
+    dockerfile: Path | None
+    runtime: str | None = None

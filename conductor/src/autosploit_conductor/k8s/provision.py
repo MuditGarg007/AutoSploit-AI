@@ -33,6 +33,9 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
+from autosploit_provisioner.build.detect import detect_runtime
+from autosploit_provisioner.build.nixpacks import NIXPACKS_DOCKERFILE, emit_dockerfile
+from autosploit_provisioner.contracts.errors import BuildFailed
 from autosploit_provisioner.contracts.plan import Source
 from autosploit_provisioner.source.cloner import resolve_source
 
@@ -130,7 +133,7 @@ def phaseb_provision(
         cache_ref: str | None = None
         built_from_cache = False
         if prepared.files is not None and cache.registry() is not None:
-            cache_ref = cache.ref_for(content_hash(prepared.files, dockerfile))
+            cache_ref = cache.ref_for(content_hash(prepared.files, prepared.dockerfile))
             try:
                 if cache.image_exists(cache_ref):
                     cache.copy(cache_ref, destination)
@@ -163,7 +166,7 @@ def phaseb_provision(
             cluster.create_build_pod(
                 context=prepared.context,
                 destination=destination,
-                dockerfile=dockerfile,
+                dockerfile=prepared.dockerfile,
                 context_configmap=context_configmap,
                 context_files=list(prepared.files) if prepared.files is not None else None,
                 registry_mirror=prepared.mirror,
@@ -216,15 +219,19 @@ class _Prepared:
     external `FROM` images to mirror; both are `None`/empty for a `dir://`
     passthrough, whose context is staged on the builders rather than cloned here.
     `context` is the Kaniko `--context` URI and `mirror` the `--registry-mirror`
-    endpoint (None on passthrough). Splitting clone+pack out from the mirror/build
-    step lets the caller content-hash `files` for the cache fast path (B2) before
-    deciding whether to mirror and build at all.
+    endpoint (None on passthrough). `dockerfile` is the context-relative Dockerfile
+    path Kaniko must build: the caller's default for a Dockerfile repo or a
+    `dir://` passthrough, or the Nixpacks-synthesized `.nixpacks/Dockerfile` when the
+    repo had no Dockerfile but a known runtime (Render-style buildpack). Splitting
+    clone+pack out from the mirror/build step lets the caller content-hash `files`
+    for the cache fast path (B2) before deciding whether to mirror and build at all.
     """
 
     context: str
     files: Mapping[str, str] | None
     bases: list[str]
     mirror: str | None
+    dockerfile: str
 
 
 def _clone_and_pack(
@@ -239,14 +246,18 @@ def _clone_and_pack(
     A ref that already names an in-cluster `dir://` context is passed straight
     through — nothing to clone (the negative-control `git://` context the proof uses
     is created directly on the builders, never here). Every other ref is cloned via
-    the reused provisioner `resolve_source`, its external `FROM` bases discovered,
-    and its workdir packed into the build-context map (fail-closed on oversize). The
-    base *mirror* and the ConfigMap creation happen later in `phaseb_provision`, only
-    on a cache miss. A clone/read/oversize failure raises `ProvisionError` (recorded
-    as `failed(provision)`, never a crash).
+    the reused provisioner `resolve_source`. If the repo has no `dockerfile` but a
+    known language runtime, a Dockerfile is synthesized in-place with Nixpacks
+    (Render-style buildpack) and used from here on; its `FROM` base is an ordinary
+    external base the mirror preloads, so the M7 egress / SEAM split are untouched.
+    The repo's external `FROM` bases are then discovered and its workdir packed into
+    the build-context map (fail-closed on oversize). The base *mirror* and the
+    ConfigMap creation happen later in `phaseb_provision`, only on a cache miss. A
+    clone/read/oversize failure raises `ProvisionError` (recorded as
+    `failed(provision)`, never a crash).
     """
     if repo_ref.startswith("dir://"):
-        return _Prepared(context=repo_ref, files=None, bases=[], mirror=None)
+        return _Prepared(context=repo_ref, files=None, bases=[], mirror=None, dockerfile=dockerfile)
 
     mirror = m.registry_mirror_endpoint(engagement_id)
     with tempfile.TemporaryDirectory(prefix=f"autosploit-{engagement_id}-") as tmp:
@@ -257,10 +268,11 @@ def _clone_and_pack(
             if repo_root is None:
                 raise ProvisionError(
                     f"repo ref {repo_ref!r} resolved to a prebuilt image, not a "
-                    "buildable repo; Phase B builds a Dockerfile repo in-cluster "
-                    "(compose/image sources deferred, roadmap §5)"
+                    "buildable repo; Phase B builds a Dockerfile or buildpack repo "
+                    "in-cluster (compose/image sources deferred, roadmap §5)"
                 )
-            bases = _external_bases(repo_root / dockerfile)
+            effective_dockerfile = _resolve_dockerfile(repo_root, dockerfile)
+            bases = _external_bases(repo_root / effective_dockerfile)
             files = _pack_context(repo_root)
         except ProvisionError:
             raise
@@ -272,7 +284,30 @@ def _clone_and_pack(
         files=files,
         bases=bases,
         mirror=mirror,
+        dockerfile=effective_dockerfile,
     )
+
+
+def _resolve_dockerfile(repo_root: Path, dockerfile: str) -> str:
+    """The context-relative Dockerfile to build: the repo's own, or a synthesized one.
+
+    A hand-written `dockerfile` in the repo wins (explicit precedence). Otherwise, if
+    the repo matches a known language runtime, Nixpacks synthesizes a Dockerfile in
+    place and its context-relative path (`.nixpacks/Dockerfile`) is returned — the
+    packed context carries the `.nixpacks/` assets to Kaniko. With neither, the
+    Dockerfile path is returned unchanged so `_external_bases` raises the usual
+    "no Dockerfile in the repo build context" reject. A Nixpacks failure surfaces as
+    `BuildFailed`, caught and re-raised as `ProvisionError` by the caller.
+    """
+    if (repo_root / dockerfile).is_file():
+        return dockerfile
+    if detect_runtime(repo_root) is not None:
+        try:
+            emit_dockerfile(repo_root)
+        except BuildFailed as exc:
+            raise ProvisionError(f"buildpack Dockerfile synthesis failed: {exc}") from exc
+        return NIXPACKS_DOCKERFILE
+    return dockerfile
 
 
 def _clone_ref(repo_ref: str) -> str:

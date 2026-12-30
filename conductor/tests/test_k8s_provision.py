@@ -20,6 +20,9 @@ from autosploit_provisioner.contracts.plan import Source
 
 from autosploit_conductor.context import EngagementContext
 from autosploit_conductor.k8s import manifests as m
+from autosploit_provisioner.build.nixpacks import NIXPACKS_DOCKERFILE
+
+from autosploit_conductor.k8s import provision as _provision
 from autosploit_conductor.k8s.provision import (
     ProvisionError,
     _external_bases,
@@ -407,3 +410,64 @@ def test_mirror_dst_normalizes_host_tag_and_digest():
         _mirror_dst("ghcr.io/org/img@sha256:abc", mirror)
         == f"{mirror}/org/img@sha256:abc"
     )
+
+
+def _fake_clone_buildpack(extra: dict[str, str] | None = None):
+    """A resolve_fn for a Dockerfile-less repo that a known runtime (node) matches."""
+
+    def resolve(ref: str, workdir: Path) -> Source:
+        workdir.mkdir(parents=True, exist_ok=True)
+        (workdir / "package.json").write_text('{"name":"vuln-app"}\n')
+        (workdir / "index.js").write_text("console.log('hi')\n")
+        for rel, content in (extra or {}).items():
+            (workdir / rel).write_text(content)
+        return Source(kind="git", path=workdir, image_ref=None, commit="deadbeef")
+
+    return resolve
+
+
+def test_buildpack_synthesizes_dockerfile_when_repo_has_none(monkeypatch):
+    """No Dockerfile but a known runtime → Nixpacks synthesizes one; Kaniko builds it."""
+    emitted: dict[str, Path] = {}
+
+    def fake_emit(context: Path) -> Path:
+        df = context / NIXPACKS_DOCKERFILE
+        df.parent.mkdir(parents=True, exist_ok=True)
+        df.write_text("FROM ghcr.io/railwayapp/nixpacks:latest\nCOPY . /app\n")
+        emitted["context"] = context
+        return df
+
+    monkeypatch.setattr(_provision, "emit_dockerfile", fake_emit)
+    cluster = FakeCluster({"registry": ["Running"], "build": ["Succeeded"]})
+
+    _run(cluster, resolve_fn=_fake_clone_buildpack())
+
+    # Nixpacks ran on the cloned workdir.
+    assert "context" in emitted
+    # Kaniko was pointed at the synthesized Dockerfile, not the default "Dockerfile".
+    build = next(c for c in cluster.calls if isinstance(c, tuple) and c[0] == "build_pod")
+    assert build[3] == NIXPACKS_DOCKERFILE
+    # The packed context carries the synthesized Dockerfile (and its FROM base is
+    # discovered + mirrored exactly like any external base).
+    assert NIXPACKS_DOCKERFILE in cluster.context_files
+
+
+def test_no_dockerfile_and_no_runtime_fails_closed(monkeypatch):
+    """Dockerfile-less repo with no recognized runtime → the usual no-Dockerfile reject."""
+
+    def fake_emit(context: Path) -> Path:  # must not be reached
+        raise AssertionError("emit_dockerfile should not run without a detected runtime")
+
+    monkeypatch.setattr(_provision, "emit_dockerfile", fake_emit)
+
+    def resolve(ref: str, workdir: Path) -> Source:
+        workdir.mkdir(parents=True, exist_ok=True)
+        (workdir / "README.md").write_text("# just docs\n")
+        return Source(kind="git", path=workdir, image_ref=None, commit="deadbeef")
+
+    cluster = FakeCluster({"registry": ["Running"]})
+
+    with pytest.raises(ProvisionError) as exc:
+        _run(cluster, resolve_fn=resolve)
+
+    assert "no Dockerfile" in str(exc.value)

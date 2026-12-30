@@ -162,6 +162,25 @@ BUILD_EGRESS_POLICY_NAME = "build-egress"
 # this to an explicit pattern list via the builder's `fqdns` (each entry is a Cilium
 # `matchPattern`, where `*` is the only wildcard and `.` is literal).
 BUILD_EGRESS_FQDNS = ("*",)
+# Buildpack (no-Dockerfile) targets build from a Nixpacks-generated Dockerfile whose
+# `RUN` steps drive nix: fetch the pinned nixpkgs and pull prebuilt store paths from
+# the nix binary cache. These are the nix-toolchain hosts that build needs ON TOP of
+# the general package mirrors — the per-language fetches (npm/pip/…) stay covered by
+# the broad allow-set. They are ALWAYS unioned into the build-egress policy
+# (`build_egress_policy_manifest`) so a deploy that tightens `BUILD_EGRESS_FQDNS` off
+# the `*` default does not silently break buildpack builds. Under the `*` default the
+# union is a no-op. `role=build` only, DNS-gated, ports 80/443 — same scope as the
+# rest of the build egress.
+#   - cache.nixos.org / *.nixos.org : nix binary cache + channel/release redirects
+#   - github.com / codeload.github.com / objects.githubusercontent.com : the pinned
+#     nixpkgs tarball (`fetchTarball https://github.com/NixOS/nixpkgs/archive/<sha>`)
+NIXPACKS_BUILD_FQDNS = (
+    "cache.nixos.org",
+    "*.nixos.org",
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+)
 # apt defaults to http (80); pip/npm/apk use https (443). Allow both.
 BUILD_EGRESS_PORTS = (80, 443)
 
@@ -574,6 +593,11 @@ def network_policy_manifest(
     }
 
 
+def _dedupe(items: tuple[str, ...]) -> tuple[str, ...]:
+    """De-duplicate, preserving first-seen order."""
+    return tuple(dict.fromkeys(items))
+
+
 def build_egress_policy_manifest(
     engagement_id: str,
     *,
@@ -589,10 +613,16 @@ def build_egress_policy_manifest(
     (80 for apt, 443 for pip/npm/apk). `toFQDNs` is DNS-proxy-gated by the namespace
     policy's L7 DNS rule, so an unresolved IP literal is still denied.
 
+    `NIXPACKS_BUILD_FQDNS` (the nix toolchain hosts) is always unioned into the
+    allow-set so a buildpack target (Nixpacks-generated Dockerfile) still builds even
+    when a deploy tightens `fqdns` off the `*` default; under `*` the union is a
+    no-op. De-duplicated, order preserved.
+
     Applied just before the build Pod starts (provision), so there is no window where
     the build runs with egress it should not have; if it can't be applied the build
     simply fails under default-deny, a recorded provision failure (fail-closed).
     """
+    fqdns = _dedupe(fqdns + NIXPACKS_BUILD_FQDNS)
     return {
         "apiVersion": CILIUM_API_VERSION,
         "kind": CILIUM_NETWORK_POLICY_KIND,

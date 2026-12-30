@@ -377,9 +377,13 @@ def test_build_egress_policy_scoped_to_build_role_only():
 def test_build_egress_policy_allows_any_host_on_80_and_443():
     # Default is a wildcard `toFQDNs` on http/https — the curated named-mirror list
     # proved too fragile under Cilium `toFQDNs` (CDN IP rotation raced enforcement).
+    # The nix toolchain hosts are always unioned in (buildpack targets); under the
+    # `*` default they are redundant but still emitted.
     bp = m.build_egress_policy_manifest(ID)
     rule = bp["spec"]["egress"][0]
-    assert rule["toFQDNs"] == [{"matchPattern": "*"}]
+    patterns = {e["matchPattern"] for e in rule["toFQDNs"]}
+    assert "*" in patterns
+    assert set(m.NIXPACKS_BUILD_FQDNS) <= patterns
     ports = {p["port"] for p in rule["toPorts"][0]["ports"]}
     assert ports == {"80", "443"}  # apt http + pip/npm/apk https
     assert all(p["protocol"] == "TCP" for p in rule["toPorts"][0]["ports"])
@@ -391,5 +395,22 @@ def test_build_egress_policy_fqdns_and_ports_overridable():
         ID, fqdns=("mirror.internal",), ports=(443,)
     )
     rule = bp["spec"]["egress"][0]
-    assert rule["toFQDNs"] == [{"matchPattern": "mirror.internal"}]
+    patterns = [e["matchPattern"] for e in rule["toFQDNs"]]
+    assert patterns[0] == "mirror.internal"
     assert [p["port"] for p in rule["toPorts"][0]["ports"]] == ["443"]
+
+
+def test_build_egress_policy_keeps_nix_hosts_when_tightened():
+    # The crux of the buildpack support: even a deploy that tightens `fqdns` off the
+    # `*` default still permits the nix toolchain, so a buildpack target builds.
+    bp = m.build_egress_policy_manifest(ID, fqdns=("mirror.internal",))
+    patterns = {e["matchPattern"] for e in bp["spec"]["egress"][0]["toFQDNs"]}
+    assert "cache.nixos.org" in patterns
+    assert set(m.NIXPACKS_BUILD_FQDNS) <= patterns
+
+
+def test_build_egress_policy_dedupes_nix_overlap():
+    # Passing a nix host explicitly must not duplicate it after the union.
+    bp = m.build_egress_policy_manifest(ID, fqdns=("cache.nixos.org",))
+    patterns = [e["matchPattern"] for e in bp["spec"]["egress"][0]["toFQDNs"]]
+    assert patterns.count("cache.nixos.org") == 1
